@@ -37,8 +37,8 @@ public class CommonConfiguration {
                 restTemplateBuilder.requestFactory(() -> new OkHttp3ClientHttpRequestFactory(new OkHttpClient.Builder()
                         .connectionPool(new ConnectionPool())
                         .connectTimeout(2000, TimeUnit.MILLISECONDS)
-                        .readTimeout(1000, TimeUnit.MILLISECONDS)
-                        .writeTimeout(1000, TimeUnit.MILLISECONDS).build()))
+                        .readTimeout(60 * 1000, TimeUnit.MILLISECONDS)
+                        .writeTimeout(60 * 1000, TimeUnit.MILLISECONDS).build()))
                         .rootUri("http://" + producerUri).build();
         return restTemplate;
     }
@@ -49,8 +49,8 @@ public class CommonConfiguration {
                 restTemplateBuilder.requestFactory(() -> new OkHttp3ClientHttpRequestFactory(new OkHttpClient.Builder()
                         .connectionPool(new ConnectionPool())
                         .connectTimeout(2000, TimeUnit.MILLISECONDS)
-                        .readTimeout(1000, TimeUnit.MILLISECONDS)
-                        .writeTimeout(1000, TimeUnit.MILLISECONDS).build()))
+                        .readTimeout(60 * 1000, TimeUnit.MILLISECONDS)
+                        .writeTimeout(60 * 1000, TimeUnit.MILLISECONDS).build()))
                         .rootUri("http://" + consumerUri).build();
         return restTemplate;
     }

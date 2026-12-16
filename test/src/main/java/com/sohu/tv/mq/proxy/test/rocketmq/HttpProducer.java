@@ -1,6 +1,7 @@
 package com.sohu.tv.mq.proxy.test.rocketmq;
 
 import com.sohu.tv.mq.proxy.model.MQProxyResponse;
+import com.sohu.tv.mq.proxy.producer.web.param.TestParam;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpMethod;
 import org.springframework.util.LinkedMultiValueMap;
@@ -22,9 +23,13 @@ public class HttpProducer extends HttpMQ {
 
     public static final AtomicLong msgIndex = new AtomicLong();
 
-    public HttpProducer(RestTemplate restTemplate, String group, String topic) {
-        super(restTemplate, group, topic);
-        uri = restTemplate.getUriTemplateHandler().expand("/mq/produce?producer={producer}", group);
+    public HttpProducer(RestTemplate restTemplate, TestParam testParam) {
+        super(restTemplate, testParam.getGroup(), testParam.getTopic());
+        String uriStr = "/mq/produce?producer=" + testParam.getGroup();
+        if(testParam.getLiteTopic() != null) {
+            uriStr += "&liteTopics=" + testParam.getLiteTopic();
+        }
+        uri = restTemplate.getUriTemplateHandler().expand(uriStr);
     }
 
     @Override

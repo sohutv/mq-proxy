@@ -54,3 +54,5 @@ mq:
   proxy:
     producer-uri: 127.0.0.1:8082
     consumer-uri: 127.0.0.1:8081
+cipher:
+  key: DJs32jslkdghDSDf

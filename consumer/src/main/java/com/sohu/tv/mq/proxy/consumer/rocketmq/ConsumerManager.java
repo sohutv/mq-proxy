@@ -6,7 +6,10 @@ import com.google.common.cache.RemovalCause;
 import com.google.common.cache.RemovalNotification;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import com.sohu.index.tv.mq.common.PullResponse;
-import com.sohu.tv.mq.proxy.consumer.model.*;
+import com.sohu.tv.mq.proxy.consumer.model.ConsumerQueueOffset;
+import com.sohu.tv.mq.proxy.consumer.model.ConsumerQueueOffsetResult;
+import com.sohu.tv.mq.proxy.consumer.model.FetchRequest;
+import com.sohu.tv.mq.proxy.consumer.model.TopicConsumer;
 import com.sohu.tv.mq.proxy.consumer.offset.ConsumerQueueOffsetManager;
 import com.sohu.tv.mq.proxy.consumer.offset.EmptyOffsetStore;
 import com.sohu.tv.mq.proxy.model.MQException;
@@ -15,6 +18,7 @@ import com.sohu.tv.mq.proxy.store.IRedis;
 import com.sohu.tv.mq.rocketmq.RocketMQLmqPullConsumer;
 import com.sohu.tv.mq.rocketmq.RocketMQPullConsumer;
 import com.sohu.tv.mq.util.CommonUtil;
+import jakarta.annotation.PostConstruct;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
@@ -30,14 +34,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-import javax.annotation.PostConstruct;
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.List;
+import java.util.*;
 import java.util.Map.Entry;
-import java.util.Set;
 import java.util.concurrent.*;
+import java.util.stream.Collectors;
 
 /**
  * 消费者管理：注册，变更等
@@ -60,6 +61,9 @@ public class ConsumerManager {
     @Value("${lmq.consumer.expireAfterAccessAtMinute}")
     private int lmqConsumerExpireAfterAccessAtMinute;
 
+    @Autowired
+    private TopicWatchManager topicWatchManager;
+
     private ConcurrentMap<String, ConsumerProxy> consumerMap = new ConcurrentHashMap<>();
 
     // 轻量级消费者缓存
@@ -81,7 +85,7 @@ public class ConsumerManager {
     public void init() {
         liteConsumerCache = CacheBuilder.newBuilder()
                 .expireAfterWrite(Duration.ofMinutes(lmqConsumerExpireAfterAccessAtMinute))
-                .maximumSize(100000)
+                .maximumSize(10000)
                 .removalListener(this::removeLiteConsumerCache)
                 .build();
         messageQueueChangedExecutorService = Executors.newSingleThreadScheduledExecutor(
@@ -218,6 +222,7 @@ public class ConsumerManager {
         ConsumerProxy consumerProxy = new ConsumerProxy(consumer, messageModel);
         ConsumerQueueOffsetManager manager = new ConsumerQueueOffsetManager(consumerProxy, redis);
         consumer.getConsumer().setMessageQueueListener(manager);
+        consumer.setWatchEnabled(true);
         consumer.start();
         if (consumer.isRunning()) {
             log.info("lite consumer:{} register ok", fetchRequest);
@@ -239,6 +244,7 @@ public class ConsumerManager {
         }
         consumerProxy.getQueueOffsetManager().deleteConsumerQueueOffset();
         consumerProxy.shutdown();
+        topicWatchManager.removeWatch(consumerProxy.getTopic());
         log.info("lite consumer:{} shutdown ok", consumer);
     }
 
@@ -351,10 +357,29 @@ public class ConsumerManager {
                 }
             });
         } catch (RejectedExecutionException e) {
-            log.error("updateNewerMaxOffset:{} rejected, activeCount:{}, queueSize:{}", consumerProxy.getGroup(),
+            log.warn("updateNewerMaxOffset:{} rejected, activeCount:{}, queueSize:{}", consumerProxy.getGroup(),
                     newerMaxOffsetUpdateExecutorService.getActiveCount(),
-                    newerMaxOffsetUpdateExecutorService.getQueue().size(), e);
+                    newerMaxOffsetUpdateExecutorService.getQueue().size());
         }
+    }
+
+    /**
+     * 更新较新的最大偏移量
+     */
+    public void updateNewerMaxOffsetByWatch(ConsumerProxy consumerProxy, MessageQueue messageQueue) {
+        if (consumerProxy.isLmqConsumer()) {
+            updateNewerMaxOffsetByWatch(liteConsumerCache.asMap(), consumerProxy, messageQueue);
+        } else {
+            updateNewerMaxOffsetByWatch(consumerMap, consumerProxy, messageQueue);
+        }
+    }
+
+    public void updateNewerMaxOffsetByWatch(Map<String, ConsumerProxy> map, ConsumerProxy consumerProxy, MessageQueue messageQueue) {
+        Collection<ConsumerProxy> consumers = map.values()
+                .stream()
+                .filter(p -> p.getTopic().equals(consumerProxy.getTopic()))
+                .collect(Collectors.toList());
+        consumerProxy.updateNewerMaxOffsetByWatch(messageQueue, consumers);
     }
 
     /**
@@ -458,7 +483,11 @@ public class ConsumerManager {
         }
 
         public void updateNewerMaxOffset(TopicStatsTable topicStatsTable) {
-            getQueueOffsetManager().updateNewerMaxOffset(topicStatsTable);
+            getQueueOffsetManager().updateNewerMaxOffset(topicStatsTable, true);
+        }
+
+        public void updateNewerMaxOffset(TopicStatsTable topicStatsTable, boolean force) {
+            getQueueOffsetManager().updateNewerMaxOffset(topicStatsTable, force);
         }
 
         public boolean unlock(String clientId, MessageQueue mq) {
@@ -487,9 +516,21 @@ public class ConsumerManager {
             return getQueueOffsetManager().unlock(fetchRequest);
         }
 
+        public boolean unlockTimeConsume(FetchRequest fetchRequest) {
+            return getQueueOffsetManager().unlockTimeConsume(fetchRequest);
+        }
+
         public FetchRequest getTimeoutPopAckInfo(FetchRequest fetchRequest) {
             fetchRequest.setConsumeTimeout(getConsumeTimeoutInMillis());
             return getQueueOffsetManager().getTimeoutPopAck(fetchRequest);
+        }
+
+        public long getConsumerTimeoutMillisWhenSuspend() {
+            return consumer.getConsumer().getConsumerTimeoutMillisWhenSuspend();
+        }
+
+        public long getBrokerSuspendMaxTimeMillis() {
+            return consumer.getConsumer().getBrokerSuspendMaxTimeMillis();
         }
 
         /**
@@ -515,8 +556,12 @@ public class ConsumerManager {
             return firstRegister;
         }
 
-        public ConsumerQueueOffsetResult choose(String clientId) throws MQClientException {
-            return getQueueOffsetManager().choose(clientId);
+        public ConsumerQueueOffsetResult choose(FetchRequest request) throws MQClientException {
+            return getQueueOffsetManager().choose(request);
+        }
+
+        public boolean hasMessage(FetchRequest request) throws MQClientException {
+            return getQueueOffsetManager().hasMessage(request);
         }
 
         public boolean isBroadcasting() {
@@ -550,6 +595,14 @@ public class ConsumerManager {
             getQueueOffsetManager().updateNewerMaxOffset(consumerQueueOffsets, consumerMap);
         }
 
+        public void updateNewerMaxOffsetByWatch(MessageQueue messageQueue, Collection<ConsumerProxy> consumerMap) {
+            getQueueOffsetManager().updateNewerMaxOffsetByWatch(messageQueue, consumerMap);
+        }
+
+        public String buildNewerMaxOffsetLockKey(String brokerName) {
+            return getQueueOffsetManager().buildNewerMaxOffsetLockKey(brokerName);
+        }
+
         public void updateNewerMaxOffset(List<ConsumerProxy> consumerProxies) {
             getQueueOffsetManager().updateNewerMaxOffset(consumerProxies);
         }
@@ -570,12 +623,27 @@ public class ConsumerManager {
             return consumer.getTopic();
         }
 
+        public String getParentTopic() {
+            if (isLmqConsumer()) {
+                return ((RocketMQLmqPullConsumer) consumer).getParentTopic();
+            }
+            return consumer.getTopic();
+        }
+
+        public boolean isLmqConsumer() {
+            return consumer instanceof RocketMQLmqPullConsumer;
+        }
+
         public String getGroup() {
             return consumer.getGroup();
         }
 
         private ConsumerQueueOffsetManager getQueueOffsetManager() {
             return (ConsumerQueueOffsetManager) consumer.getConsumer().getMessageQueueListener();
+        }
+
+        public ConsumerQueueOffsetManager consumerQueueOffsetManager() {
+            return getQueueOffsetManager();
         }
 
         public long getConsumerPullTimeoutMillis() {
@@ -616,6 +684,14 @@ public class ConsumerManager {
 
         public void setRateLimiterEnabled(boolean enabled) {
             consumer.getRateLimiter().setEnabled(enabled);
+        }
+
+        public void setWatchEnabled(boolean enabled) {
+            consumer.setWatchEnabled(enabled);
+        }
+
+        public boolean isWatchEnabled() {
+            return consumer.isWatchEnabled();
         }
 
         public double getLimitRate(){

@@ -4,7 +4,7 @@ import com.sohu.tv.mq.proxy.test.rocketmq.HttpMQManager;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Configuration;
 
-import javax.annotation.PreDestroy;
+import jakarta.annotation.PreDestroy;
 
 /**
  * @author: yongfeigao

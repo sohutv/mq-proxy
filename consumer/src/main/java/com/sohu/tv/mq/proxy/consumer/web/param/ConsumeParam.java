@@ -1,8 +1,8 @@
 package com.sohu.tv.mq.proxy.consumer.web.param;
 
+import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
 
-import javax.validation.constraints.NotBlank;
 
 /**
  * 消费请求参数
@@ -31,6 +31,19 @@ public class ConsumeParam {
     private Long pullTimeout;
 
     private boolean pop;
+
+    // 是否原始消息，原始消息不进行反序列化，直接返回给客户端
+    private boolean rawMessage;
+
+    // 是否顺序消费
+    private boolean orderConsume;
+
+    // 时间范围，时间戳
+    private long startTime;
+    private long endTime;
+
+    // watch等待时间，单位毫秒
+    private Long watchWaitTime;
 
     public boolean isClientIpBlank() {
         if (clientIp == null) {

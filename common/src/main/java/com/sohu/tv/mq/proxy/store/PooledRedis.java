@@ -5,8 +5,7 @@ import redis.clients.jedis.params.SetParams;
 import redis.clients.jedis.params.ZAddParams;
 import redis.clients.jedis.util.Pool;
 
-import java.util.Map;
-import java.util.Set;
+import java.util.*;
 import java.util.function.Function;
 
 /**
@@ -41,7 +40,7 @@ public class PooledRedis implements IRedis {
 
     @Override
     public JedisCluster getJedisCluster() {
-        throw new UnsupportedOperationException();
+        return null;
     }
 
     @Override
@@ -52,6 +51,23 @@ public class PooledRedis implements IRedis {
     @Override
     public String set(String key, String value, SetParams params) {
         return execute(jedis -> jedis.set(key, value, params));
+    }
+
+    @Override
+    public Map<String, Object> mset(Map<String, String> keyValueMap, SetParams params) {
+        if (keyValueMap == null || keyValueMap.isEmpty()) {
+            return Collections.EMPTY_MAP;
+        }
+        Map<String, Object> result = new LinkedHashMap<>(keyValueMap.size());
+        try (Jedis jedis = pool.getResource()) {
+            Pipeline pipeline = jedis.pipelined();
+            Map<String, Response<String>> responses = new LinkedHashMap<>(keyValueMap.size());
+            keyValueMap.forEach((key, value) ->
+                    responses.put(key, pipeline.set(key, value, params)));
+            pipeline.sync();
+            responses.forEach((key, response) -> result.put(key, response.get()));
+        }
+        return result;
     }
 
     @Override
@@ -122,6 +138,26 @@ public class PooledRedis implements IRedis {
     @Override
     public Set<Tuple> zrangeWithScores(String key, long start, long end) {
         return execute(jedis -> jedis.zrangeWithScores(key, start, end));
+    }
+
+    @Override
+    public List<String> mget(String... keys) {
+        return execute(jedis -> jedis.mget(keys));
+    }
+
+    @Override
+    public Long publish(String channel, String message) {
+        return execute(jedis -> jedis.publish(channel, message));
+    }
+
+    @Override
+    public void subscribe(JedisPubSub jedisPubSub, String... channels) {
+        Jedis jedis = pool.getResource();
+        try {
+            jedis.subscribe(jedisPubSub, channels);
+        } finally {
+            jedis.close();
+        }
     }
 
     private <R> R execute(Function<Jedis, R> function) {

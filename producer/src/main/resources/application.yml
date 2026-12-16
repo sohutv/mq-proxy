@@ -32,7 +32,8 @@ management:
 
 mqcloud:
   domain: 127.0.0.1:8080
-  
+cipher:
+  key: DJs32jslkdghDSDf
 redis:
   host: 127.0.0.1
   port: 6379

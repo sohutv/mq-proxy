@@ -2,7 +2,7 @@ package com.sohu.tv.mq.proxy.producer.web.param;
 
 import lombok.Data;
 
-import javax.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotBlank;
 
 /**
  * 消息参数
@@ -25,5 +25,12 @@ public class TestParam {
 
     private boolean supportCookie;
 
+    private String liteTopic;
+
     private boolean pop;
+
+    private boolean printDelayMsg;
+
+    // 是否顺序消费
+    private boolean orderConsume;
 }

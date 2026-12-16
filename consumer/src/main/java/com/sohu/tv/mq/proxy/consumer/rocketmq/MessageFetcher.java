@@ -5,6 +5,8 @@ import com.sohu.tv.mq.proxy.consumer.model.FetchResult;
 import com.sohu.tv.mq.proxy.consumer.model.Message;
 import com.sohu.tv.mq.proxy.consumer.rocketmq.ConsumerManager.ConsumerProxy;
 import com.sohu.tv.mq.proxy.model.MQProxyResponse;
+import com.sohu.tv.mq.util.CommonUtil;
+import org.apache.rocketmq.common.message.MessageConst;
 import org.apache.rocketmq.common.message.MessageExt;
 import org.springframework.util.CollectionUtils;
 
@@ -29,25 +31,38 @@ public interface MessageFetcher {
     /**
      * 反序列化消息
      */
-    default List<Message> deserializeMessages(ConsumerProxy consumerProxy, List<MessageExt> msgList) throws Exception {
+    default List<Message> deserializeMessages(FetchRequest request, ConsumerProxy consumerProxy, List<MessageExt> msgList) throws Exception {
         if (CollectionUtils.isEmpty(msgList)) {
             return null;
         }
         List<Message> proxyMessages = new LinkedList<>();
         for (MessageExt msg : msgList) {
-            proxyMessages.add(deserializeMessage(consumerProxy, msg));
+            Message message = deserializeMessage(request, consumerProxy, msg);
+            if (message != null) {
+                proxyMessages.add(message);
+            }
         }
-        return proxyMessages;
+        return proxyMessages.isEmpty() ? null : proxyMessages;
     }
 
     /**
      * 反序列化消息
      */
-    default Message deserializeMessage(ConsumerProxy consumerProxy, MessageExt msg) throws Exception {
+    default Message deserializeMessage(FetchRequest request, ConsumerProxy consumerProxy, MessageExt msg) throws Exception {
+        if (request.isTimeConsume() && !request.isInTimeRange(msg.getStoreTimestamp())) {
+            return null;
+        }
         Message message = new Message();
-        message.setMessage(consumerProxy.deserialize(msg));
+        if (request.isRawMessage()) {
+            message.setMessage(msg.getBody());
+        } else {
+            message.setMessage(consumerProxy.deserialize(msg));
+        }
         message.setMessageId(msg.getMsgId());
         message.setTimestamp(msg.getStoreTimestamp());
+        String liteTopics = msg.getProperty(MessageConst.PROPERTY_INNER_MULTI_DISPATCH);
+        message.setLiteTopics(CommonUtil.getLmqTopicInfo(msg));
+        message.setOffset(msg.getQueueOffset());
         return message;
     }
 }

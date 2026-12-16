@@ -2,7 +2,7 @@ package com.sohu.tv.mq.proxy.producer.web.param;
 
 import lombok.Data;
 
-import javax.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotBlank;
 
 /**
  * 批量消息参数

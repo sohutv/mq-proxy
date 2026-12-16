@@ -1,11 +1,10 @@
 package com.sohu.tv.mq.proxy.consumer.web.param;
 
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
 
-import javax.validation.constraints.Max;
-import javax.validation.constraints.Min;
-import javax.validation.constraints.NotBlank;
-import java.util.Set;
 
 /**
  * 消费者配置
@@ -56,4 +55,14 @@ public class ConsumerConfigParam {
 
     // 重试的消息id
     private String retryMsgId;
+
+    // 是否开启trace
+    @Min(0)
+    @Max(1)
+    private Integer traceEnabled;
+
+    // 是否开启watch
+    @Min(0)
+    @Max(1)
+    private Integer watchEnabled;
 }

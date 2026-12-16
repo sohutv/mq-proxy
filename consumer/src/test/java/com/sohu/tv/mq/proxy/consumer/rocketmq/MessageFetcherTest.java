@@ -92,7 +92,8 @@ public class MessageFetcherTest {
         String msgId = "7F0000010008323659F8269857B513A9";
         ConsumerProxy consumerProxy = consumerManager.getConsumer(consumer);
         consumerConfigManager.updateRetryMsgId(consumerProxy, msgId);
-        List<Message> messages = messageFetcher.fetchRetryMessages(consumerProxy, null);
+        FetchRequest request = new FetchRequest();
+        List<Message> messages = messageFetcher.fetchRetryMessages(request, consumerProxy, null);
         Assert.assertEquals(msgId, messages.get(0).getMessageId());
     }
 }

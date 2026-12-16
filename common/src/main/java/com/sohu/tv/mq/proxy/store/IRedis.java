@@ -2,11 +2,13 @@ package com.sohu.tv.mq.proxy.store;
 
 import redis.clients.jedis.Jedis;
 import redis.clients.jedis.JedisCluster;
+import redis.clients.jedis.JedisPubSub;
 import redis.clients.jedis.Tuple;
 import redis.clients.jedis.params.SetParams;
 import redis.clients.jedis.params.ZAddParams;
 import redis.clients.jedis.util.Pool;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -31,6 +33,8 @@ public interface IRedis {
     String get(String key);
 
     String set(String key, String value, SetParams params);
+
+    Map<String, Object> mset(Map<String, String> keyValueMap, final SetParams params);
 
     Long del(String key);
 
@@ -59,4 +63,10 @@ public interface IRedis {
     Long zrem(String key, String... members);
 
     Set<Tuple> zrangeWithScores(String key, long start, long end);
+
+    List<String> mget(String... keys);
+
+    Long publish(String channel, String message);
+
+    void subscribe(JedisPubSub jedisPubSub, String... channels);
 }

@@ -46,4 +46,8 @@ public class ConsumerQueueOffset {
         }
         return maxOffset;
     }
+
+    public boolean hasMessage() {
+        return chooseMaxOffset() > Math.max(committedOffset, 0);
+    }
 }

@@ -9,7 +9,9 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import javax.validation.Valid;
+import jakarta.validation.Valid;
+
+import java.util.UUID;
 
 /**
  * MQController
@@ -56,7 +58,7 @@ public class TestController {
     }
 
     @GetMapping("/auto")
-    public MQProxyResponse<?> produceAuto(TestParam testParam) throws Exception {
+    public MQProxyResponse<?> auto(TestParam testParam) throws Exception {
         testParam.setTopic("mqcloud-http-test-topic");
         testParam.setGroup("mqcloud-http-test-topic-producer");
         testParam.setInterval(100);
@@ -68,6 +70,30 @@ public class TestController {
         httpMQManager.runClusteringConsumer(testParam);
 
         testParam.setGroup("broadcast-mqcloud-http-consumer");
+        testParam.setClientId("127.0.0.1");
+        httpMQManager.runBroadcastingConsumer(testParam);
+
+        testParam.setClientId("127.0.0.2");
+        httpMQManager.runBroadcastingConsumer(testParam);
+        return MQProxyResponse.buildOKResponse();
+    }
+
+    @GetMapping("/lite/auto")
+    public MQProxyResponse<?> liteAuto(TestParam testParam) throws Exception {
+        String liteTopic = "lmq-" + UUID.randomUUID();
+        testParam.setTopic("lmq-test-topic");
+        testParam.setGroup("lmq-test-http-producer");
+        testParam.setInterval(10);
+        testParam.setLiteTopic(liteTopic);
+        httpMQManager.runProducer(testParam);
+
+        testParam.setLiteTopic(liteTopic);
+        testParam.setGroup(liteTopic+"-clustering-consumer");
+        testParam.setInterval(1);
+        httpMQManager.runClusteringConsumer(testParam);
+        httpMQManager.runClusteringConsumer(testParam);
+
+        testParam.setGroup(liteTopic + "-broadcast-consumer");
         testParam.setClientId("127.0.0.1");
         httpMQManager.runBroadcastingConsumer(testParam);
 

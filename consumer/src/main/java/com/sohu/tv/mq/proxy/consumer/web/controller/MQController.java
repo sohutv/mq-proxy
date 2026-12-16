@@ -10,15 +10,14 @@ import com.sohu.tv.mq.proxy.consumer.web.param.ConsumeParam;
 import com.sohu.tv.mq.proxy.consumer.web.param.ConsumerConfigParam;
 import com.sohu.tv.mq.proxy.model.MQProxyResponse;
 import com.sohu.tv.mq.proxy.util.WebUtil;
+import jakarta.servlet.ServletRequest;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.validation.Valid;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
-
-import javax.servlet.ServletRequest;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
-import javax.validation.Valid;
 
 /**
  * MQController
@@ -102,6 +101,16 @@ public class MQController {
         ConsumerProxy consumer = consumerManager.getConsumer(fetchRequest);
         // offset ack
         return consumer.unlock(fetchRequest);
+    }
+
+    /**
+     * unlock time consume
+     */
+    @RequestMapping("/unlock/time/consume")
+    public MQProxyResponse<String> unlockTimeConsume(@Valid ConsumeParam param, HttpServletRequest request) throws Exception {
+        FetchRequest fetchRequest = FetchRequest.build(param);
+        ConsumerProxy consumer = consumerManager.getConsumer(fetchRequest);
+        return MQProxyResponse.buildOKResponse(String.valueOf(consumer.unlockTimeConsume(fetchRequest)));
     }
 
     /**

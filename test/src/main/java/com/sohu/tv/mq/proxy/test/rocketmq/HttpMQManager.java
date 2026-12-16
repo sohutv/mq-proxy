@@ -28,7 +28,7 @@ public class HttpMQManager {
     private List<HttpMQ> instances = new LinkedList<>();
 
     public void runProducer(TestParam testParam) {
-        HttpMQ httpMQ = new HttpProducer(producerRestTemplate, testParam.getGroup(), testParam.getTopic());
+        HttpMQ httpMQ = new HttpProducer(producerRestTemplate, testParam);
         if (testParam.getInterval() != null) {
             httpMQ.setIntervalInMillis(testParam.getInterval());
         }

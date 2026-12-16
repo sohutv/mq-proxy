@@ -1,14 +1,12 @@
 package com.sohu.tv.mq.proxy.store;
 
-import redis.clients.jedis.HostAndPort;
-import redis.clients.jedis.Jedis;
-import redis.clients.jedis.JedisCluster;
-import redis.clients.jedis.Tuple;
+import redis.clients.jedis.*;
 import redis.clients.jedis.params.SetParams;
 import redis.clients.jedis.params.ZAddParams;
 import redis.clients.jedis.util.Pool;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -56,6 +54,11 @@ public class ClusteredRedis implements IRedis {
     @Override
     public String set(String key, String value, SetParams params) {
         return jedisCluster.set(key, value, params);
+    }
+
+    @Override
+    public Map<String, Object> mset(Map<String, String> keyValueMap, SetParams params) {
+        throw new UnsupportedOperationException();
     }
 
     @Override
@@ -123,5 +126,17 @@ public class ClusteredRedis implements IRedis {
 
     public Set<Tuple> zrangeWithScores(String key, long start, long end) {
         return jedisCluster.zrangeWithScores(key, start, end);
+    }
+
+    public Long publish(String channel, String message) {
+        return jedisCluster.publish(channel, message);
+    }
+
+    public void subscribe(JedisPubSub jedisPubSub, String... channels) {
+        jedisCluster.subscribe(jedisPubSub, channels);
+    }
+
+    public List<String> mget(String... keys) {
+        return jedisCluster.mget(keys);
     }
 }

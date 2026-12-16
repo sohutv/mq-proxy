@@ -43,6 +43,8 @@ public class ConsumerConfigManager implements ApplicationRunner {
     public static final String PAUSE_FIELD = "p";
     // 限速启用
     public static final String RATELIMIT_ENABLED_FIELD = "rl";
+    // 限速启用
+    public static final String WATCH_ENABLED_FIELD = "wc";
     // 限速速率
     public static final String LIMITRATE_FIELD = "rt";
     // 重试消息id map
@@ -121,6 +123,20 @@ public class ConsumerConfigManager implements ApplicationRunner {
             }
             updateRetryMsgId(consumerProxy, config.getRetryMsgId());
         }
+        if (config.getTraceEnabled() != null && config.getTraceEnabled() == 1) {
+            ConsumerProxy consumerProxy = consumerManager.getConsumer(config.getConsumer());
+            if (consumerProxy == null) {
+                throw new MQException("consumer:" + config.getConsumer() + " haven't registered");
+            }
+            if (!consumerProxy.consumer().isTraceEnabled()) {
+                consumerProxy.consumer().setTraceEnabled(true);
+                consumerProxy.consumer().initTrace();
+                log.info("{} traceEnabled set to {}", consumerProxy.getGroup(), true);
+            }
+        }
+        if (config.getWatchEnabled() != null) {
+            setWatchEnabled(config.getConsumer(), config.getWatchEnabled());
+        }
     }
 
     /**
@@ -181,6 +197,15 @@ public class ConsumerConfigManager implements ApplicationRunner {
         String value = String.valueOf(rateLimitEnabled);
         redis.hset(CONSUMER_CONFIG_KEY, buildField(consumer, RATELIMIT_ENABLED_FIELD), value);
         log.info("{} rateLimitEnabled set to {}", consumer, rateLimitEnabled);
+    }
+
+    /**
+     * 设置启用watch
+     */
+    public void setWatchEnabled(String consumer, int watchEnabled) {
+        String value = String.valueOf(watchEnabled);
+        redis.hset(CONSUMER_CONFIG_KEY, buildField(consumer, WATCH_ENABLED_FIELD), value);
+        log.info("{} setWatchEnabled set to {}", consumer, watchEnabled);
     }
 
     /**
@@ -277,6 +302,13 @@ public class ConsumerConfigManager implements ApplicationRunner {
                         log.info("{} limitRate {}->{}", consumerProxy.getGroup(), limitRate, newLimitRate);
                     }
                     break;
+                case WATCH_ENABLED_FIELD:
+                    boolean watchEnabled = consumerProxy.isWatchEnabled();
+                    boolean newWatchEnabled = "1".equals(value);
+                    if (watchEnabled != newWatchEnabled) {
+                        consumerProxy.setWatchEnabled(newWatchEnabled);
+                        log.info("{} watchEnabled {}->{}", consumerProxy.getGroup(), watchEnabled, newWatchEnabled);
+                    }
             }
         }
     }

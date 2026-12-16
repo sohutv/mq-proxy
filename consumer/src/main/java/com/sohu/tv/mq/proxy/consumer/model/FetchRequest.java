@@ -2,11 +2,12 @@ package com.sohu.tv.mq.proxy.consumer.model;
 
 import com.sohu.tv.mq.proxy.consumer.web.param.ConsumeParam;
 import com.sohu.tv.mq.proxy.util.WebUtil;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.Data;
 import org.apache.commons.lang3.StringUtils;
 
-import javax.servlet.http.HttpServletRequest;
 import java.util.Base64;
+import java.util.List;
 
 /**
  * 抓取请求
@@ -42,6 +43,20 @@ public class FetchRequest {
     private Long pullTimeout;
 
     private boolean pop;
+
+    // 是否原始消息，原始消息不进行反序列化，直接返回给客户端
+    private boolean rawMessage;
+
+    // 是否顺序消费
+    private boolean orderConsume;
+
+    // 时间范围，时间戳
+    private long startTime;
+    private long endTime;
+    private List<MQOffset> mqOffsets;
+
+    // watch等待时间，单位毫秒
+    private long watchWaitTime;
 
     /**
      * 构建实例
@@ -81,6 +96,15 @@ public class FetchRequest {
         fetchRequest.setConsumeTimeout(param.getConsumeTimeout());
         fetchRequest.setPullTimeout(param.getPullTimeout());
         fetchRequest.setPop(param.isPop());
+        fetchRequest.setRawMessage(param.isRawMessage());
+        fetchRequest.setOrderConsume(param.isOrderConsume());
+        fetchRequest.setStartTime(param.getStartTime());
+        fetchRequest.setEndTime(param.getEndTime());
+        if (param.getWatchWaitTime() == null) {
+            fetchRequest.setWatchWaitTime(1000L);
+        } else {
+            fetchRequest.setWatchWaitTime(param.getWatchWaitTime());
+        }
         fetchRequest.decode();
         return fetchRequest;
     }
@@ -149,5 +173,17 @@ public class FetchRequest {
 
     public int getPullSize() {
         return (int) (nextOffset - offset);
+    }
+
+    public boolean isTimeRangeValid() {
+        return isTimeConsume() && startTime < endTime;
+    }
+
+    public boolean isTimeConsume() {
+        return startTime > 0 && endTime > 0;
+    }
+
+    public boolean isInTimeRange(long time) {
+        return time >= startTime && time <= endTime;
     }
 }

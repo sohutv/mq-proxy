@@ -1,14 +1,13 @@
 package com.sohu.tv.mq.proxy.consumer.offset;
 
 import com.sohu.index.tv.mq.common.PullResponse;
-import com.sohu.tv.mq.proxy.consumer.model.ConsumerQueueOffset;
-import com.sohu.tv.mq.proxy.consumer.model.ConsumerQueueOffsetResult;
-import com.sohu.tv.mq.proxy.consumer.model.FetchRequest;
-import com.sohu.tv.mq.proxy.consumer.model.PopAckInfo;
+import com.sohu.tv.mq.proxy.consumer.model.*;
 import com.sohu.tv.mq.proxy.consumer.rocketmq.ConsumerManager.ClientId;
 import com.sohu.tv.mq.proxy.consumer.rocketmq.ConsumerManager.ConsumerProxy;
 import com.sohu.tv.mq.proxy.model.MQProxyResponse;
 import com.sohu.tv.mq.proxy.store.IRedis;
+import com.sohu.tv.mq.util.JSONUtil;
+import io.micrometer.core.instrument.Metrics;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.rocketmq.client.consumer.MessageQueueListener;
@@ -20,6 +19,7 @@ import org.apache.rocketmq.remoting.protocol.admin.TopicOffset;
 import org.apache.rocketmq.remoting.protocol.admin.TopicStatsTable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.util.CollectionUtils;
 import redis.clients.jedis.Tuple;
 import redis.clients.jedis.params.SetParams;
 import redis.clients.jedis.params.ZAddParams;
@@ -59,6 +59,9 @@ public class ConsumerQueueOffsetManager implements MessageQueueListener {
     public static final int MIN_NEWER_MAX_OFFSET_LOCK_EXPIRE = 3;
     // 广播模式客户端过期
     private long broadcastClientExpire = 24 * 3600 * 1000L;
+    // 时间转为偏移量锁
+    public static final String TIME_TO_OFFSET_LOCK = "ttol";
+    public static final String TIME_TO_OFFSET = "tto";
 
     private Logger log;
 
@@ -73,22 +76,61 @@ public class ConsumerQueueOffsetManager implements MessageQueueListener {
     }
 
     /**
+     * 判断是否有消息
+     */
+    public boolean hasMessage(FetchRequest request) throws MQClientException {
+        String key = toKey(request.getClientId());
+        Map<String, String> map = redis.hgetAll(key);
+        if (map == null) {
+            return false;
+        }
+        List<ConsumerQueueOffset> consumerQueueOffsetList = toConsumerQueueOffsetList(map);
+        for (ConsumerQueueOffset consumerQueueOffset : consumerQueueOffsetList) {
+            if (consumerQueueOffset.hasMessage()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * 挑选合适的ConsumerQueueOffset
      */
-    public ConsumerQueueOffsetResult choose(String clientId) throws MQClientException {
+    public ConsumerQueueOffsetResult choose(FetchRequest request) throws MQClientException {
+        // 获取订阅的mq
+        Set<MessageQueue> mqSet = consumerProxy.fetchSubscribeMessageQueues();
+        // 处理时间范围消费
+        if (!processTimeConsumeOffset(mqSet, request)) {
+            return null;
+        }
         // 获取所有的队列偏移量
-        String key = toKey(clientId);
+        String key = toKey(request.getClientId());
         Map<String, String> map = redis.hgetAll(key);
         if (map == null) {
             return null;
         }
         ConsumerQueueOffsetResult result = new ConsumerQueueOffsetResult();
-        // 获取订阅的mq
-        Set<MessageQueue> mqSet = consumerProxy.fetchSubscribeMessageQueues();
         // 转化队列偏移量为对象
         List<ConsumerQueueOffset> consumerQueueOffsetList = toConsumerQueueOffsetList(map);
         result.setConsumerQueueOffsets(consumerQueueOffsetList);
+        // 如果是轻量级topic并且顺序消费，先尝试获取上次消费的队列，提升命中率
+        if (request.getLiteTopic() != null && request.isOrderConsume() && request.getBrokerName() != null) {
+            for (ConsumerQueueOffset consumerQueueOffset : consumerQueueOffsetList) {
+                MessageQueue messageQueue = consumerQueueOffset.getMessageQueue();
+                if (messageQueue.getBrokerName().equals(request.getBrokerName())) {
+                    ConsumerQueueOffset chosen = choose(key, mqSet, consumerQueueOffset);
+                    if (chosen != null) {
+                        result.setChosenConsumerQueueOffset(chosen);
+                        return result;
+                    }
+                }
+            }
+        }
         for (ConsumerQueueOffset consumerQueueOffset : consumerQueueOffsetList) {
+            // 时间范围消费，判断队列偏移量是否在时间范围内
+            if (request.isTimeConsume() && !isInTimeOffset(consumerQueueOffset, request)) {
+                continue;
+            }
             ConsumerQueueOffset chosen = choose(key, mqSet, consumerQueueOffset);
             if (chosen != null) {
                 result.setChosenConsumerQueueOffset(chosen);
@@ -96,6 +138,71 @@ public class ConsumerQueueOffsetManager implements MessageQueueListener {
             }
         }
         return result;
+    }
+
+    public boolean isInTimeOffset(ConsumerQueueOffset chosen, FetchRequest request) {
+        List<MQOffset> mqOffsets = request.getMqOffsets();
+        if (mqOffsets == null) {
+            return false;
+        }
+        for (MQOffset mqOffset : mqOffsets) {
+            if (chosen.getMessageQueue().getBrokerName().equals(mqOffset.getBrokerName())
+                    && chosen.getMessageQueue().getQueueId() == mqOffset.getQueueId()) {
+                return chosen.getCommittedOffset() >= mqOffset.getStartOffset()
+                        && chosen.getCommittedOffset() <= mqOffset.getEndOffset();
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 处理时间范围消费
+     * 返回true表示时间范围消费处理成功，false表示时间范围消费处理失败
+     */
+    public boolean processTimeConsumeOffset(Set<MessageQueue> mqSet, FetchRequest request) throws MQClientException {
+        if (!request.isTimeRangeValid()) {
+            return true;
+        }
+        List<MQOffset> mqOffsets = getTimeToOffset(request);
+        if (mqOffsets != null) {
+            request.setMqOffsets(mqOffsets);
+            return true;
+        }
+        if (!lockTimeConsume(request)) {
+            return false;
+        }
+        mqOffsets = new ArrayList<>();
+        for (MessageQueue mq : mqSet) {
+            long startOffset = consumerProxy.searchOffset(mq, request.getStartTime());
+            if (startOffset == -1) {
+                log.warn("startOffset not found mq:{} time:{}", mq, request.getStartTime());
+                continue;
+            }
+            long endOffset = consumerProxy.searchOffset(mq, request.getEndTime());
+            if (endOffset == -1) {
+                log.warn("endOffset not found mq:{} time:{}", mq, request.getEndTime());
+                continue;
+            }
+            // 处理非法情况
+            if (startOffset >= endOffset) {
+                log.warn("startOffset:{} >= endOffset:{} mq:{}", startOffset, endOffset, mq);
+                continue;
+            }
+            MQOffset mqOffset = new MQOffset();
+            mqOffset.setBrokerName(mq.getBrokerName());
+            mqOffset.setQueueId(mq.getQueueId());
+            mqOffset.setStartOffset(startOffset);
+            mqOffset.setEndOffset(endOffset);
+            mqOffsets.add(mqOffset);
+        }
+        if (mqOffsets.isEmpty()) {
+            return false;
+        }
+        request.setMqOffsets(mqOffsets);
+        log.info("reset timeRange:{}-{} offset:{}", request.getStartTime(), request.getEndTime(), mqOffsets);
+        consumerProxy.resetOffset(request.getClientId(), request.getStartTime());
+        setTimeToOffset(request);
+        return true;
     }
 
     /**
@@ -181,8 +288,8 @@ public class ConsumerQueueOffsetManager implements MessageQueueListener {
         }
         // 按照消息量逆序；若消息量相同，按照消费时间从旧到新
         return consumerQueueOffsetMap.values().stream().filter(o -> o.valid()).sorted((o1, o2) -> {
-            long count1 = o1.chooseMaxOffset() - o1.getCommittedOffset();
-            long count2 = o2.chooseMaxOffset() - o2.getCommittedOffset();
+            long count1 = o1.chooseMaxOffset() - Math.max(o1.getCommittedOffset(), 0);
+            long count2 = o2.chooseMaxOffset() - Math.max(o2.getCommittedOffset(), 0);
             int rst = 0;
             // offset合法才按照消息量逆序
             if (count1 >= 0 && count2 >= 0) {
@@ -215,6 +322,10 @@ public class ConsumerQueueOffsetManager implements MessageQueueListener {
     public void messageQueueChanged(String topic, Set<MessageQueue> mqAll, Set<MessageQueue> mqDivided) {
         if (!consumerProxy.getTopic().equals(topic)) {
             log.warn("{} not equals param:{}", consumerProxy.getTopic(), topic);
+            return;
+        }
+        if (CollectionUtils.isEmpty(mqAll)) {
+            log.warn("{} mqAll is empty", topic);
             return;
         }
         if (consumerProxy.isBroadcasting()) {
@@ -500,6 +611,7 @@ public class ConsumerQueueOffsetManager implements MessageQueueListener {
             redis.hset(key, toCommittedOffsetField(mq), String.valueOf(offset));
             long maxOffset = consumerProxy.maxOffset(mq);
             redis.hset(key, toMaxOffsetField(mq), String.valueOf(maxOffset));
+            updateNewerMaxOffset(clientId, mq, maxOffset, true);
             // 如果该队列已经被锁定，则需要解锁
             boolean unlocked = consumerProxy.unlock(clientId, mq);
             log.info("clientId:{} mq:{} tm:{} resetOffset:{} maxOffset:{} unlocked:{}", clientId, mq, timestamp, offset,
@@ -667,6 +779,7 @@ public class ConsumerQueueOffsetManager implements MessageQueueListener {
         Collections.shuffle(brokerList);
         // 获取topicStatsTable
         for (String broker : brokerList) {
+            Metrics.counter("custom_topic_stats_old", "topic", consumerProxy.getParentTopic()).increment();
             TopicStatsTable updatedOffset = consumerProxy.consumer().getTopicStatsTable(broker);
             if (updatedOffset == null || updatedOffset.getOffsetTable().isEmpty()) {
                 continue;
@@ -714,6 +827,32 @@ public class ConsumerQueueOffsetManager implements MessageQueueListener {
     }
 
     /**
+     * 更新较新的最大偏移量
+     */
+    public void updateNewerMaxOffsetByWatch(MessageQueue mq, Collection<ConsumerProxy> consumerProxies) {
+        String key = buildNewerMaxOffsetLockKey(mq.getBrokerName());
+        String rst = redis.set(key, "", SetParams.setParams().nx().px(1000));
+        if (!"OK".equals(rst)) {
+            log.warn("updateNewerMaxOffsetByWatch topic:{} broker:{} locked by other app", consumerProxy.getTopic(), mq.getBrokerName());
+            return;
+        }
+        // 获取更新的topicStatsTable
+        TopicStatsTable topicStatsTable = findTopicStatsTable(mq);
+        if (topicStatsTable == null || CollectionUtils.isEmpty(topicStatsTable.getOffsetTable())) {
+            log.warn("updateNewerMaxOffsetByWatch topic:{} broker:{} no offsetTable", consumerProxy.getTopic(), mq.getBrokerName());
+            return;
+        }
+        // 多个消费者可能订阅同一个topic，那么每个消费者都需要更新最新的最大偏移量
+        for (ConsumerProxy consumerProxy : consumerProxies) {
+            consumerProxy.updateNewerMaxOffset(topicStatsTable, false);
+        }
+    }
+
+    public String buildNewerMaxOffsetLockKey(String brokerName) {
+        return NEWER_MAX_OFFSET_LOCK + SPLITER + "{" + consumerProxy.getTopic() + "}" + SPLITER + brokerName;
+    }
+
+    /**
      * 查找topicStatsTable
      */
     public List<TopicStatsTable> findTopicStatsTable() {
@@ -735,17 +874,36 @@ public class ConsumerQueueOffsetManager implements MessageQueueListener {
     }
 
     /**
+     * 查找topicStatsTable
+     */
+    public TopicStatsTable findTopicStatsTable(MessageQueue mq) {
+        String brokerAddr = consumerProxy.consumer().findBrokerAddressInSubscribe(mq);
+        if (brokerAddr == null) {
+            return null;
+        }
+        Metrics.counter("custom_topic_stats", "topic", consumerProxy.getParentTopic()).increment();
+        return consumerProxy.consumer().getTopicStatsTable(brokerAddr);
+    }
+
+    /**
      * 更新最大偏移量
      */
     public void updateNewerMaxOffset(TopicStatsTable topicStatsTable) {
+        updateNewerMaxOffset(topicStatsTable, true);
+    }
+
+    /**
+     * 更新最大偏移量
+     */
+    public void updateNewerMaxOffset(TopicStatsTable topicStatsTable, boolean force) {
         topicStatsTable.getOffsetTable().forEach((mq, offset) -> {
             try {
                 if (!consumerProxy.isBroadcasting()) {
-                    updateNewerMaxOffset(null, mq, offset.getMaxOffset());
+                    updateNewerMaxOffset(null, mq, offset.getMaxOffset(), force);
                 } else {
                     Set<String> clientIdSet = consumerProxy.getClientIdMap().keySet();
                     for (String cid : clientIdSet) {
-                        updateNewerMaxOffset(cid, mq, offset.getMaxOffset());
+                        updateNewerMaxOffset(cid, mq, offset.getMaxOffset(), force);
                     }
                 }
             } catch (Exception e) {
@@ -758,7 +916,22 @@ public class ConsumerQueueOffsetManager implements MessageQueueListener {
      * 更新较新最大偏移量
      */
     public void updateNewerMaxOffset(String clientId, MessageQueue messageQueue, long maxOffset) {
-        redis.hset(toKey(clientId), toNewerMaxOffsetField(messageQueue), String.valueOf(maxOffset));
+        updateNewerMaxOffset(clientId, messageQueue, maxOffset, false);
+    }
+
+    /**
+     * 更新较新最大偏移量
+     */
+    public void updateNewerMaxOffset(String clientId, MessageQueue messageQueue, long maxOffset, boolean force) {
+        String key = toKey(clientId);
+        String field = toNewerMaxOffsetField(messageQueue);
+        if (!force) {
+            String prevOffset = redis.hget(key, field);
+            if (prevOffset != null && NumberUtils.toLong(prevOffset) >= maxOffset) {
+                return;
+            }
+        }
+        redis.hset(key, field, String.valueOf(maxOffset));
     }
 
     /**
@@ -965,5 +1138,40 @@ public class ConsumerQueueOffsetManager implements MessageQueueListener {
 
     private String buildPopAckInfoKey(String clientId, String requestId) {
         return toKey(clientId) + SPLITER + requestId;
+    }
+
+    public boolean lockTimeConsume(FetchRequest request) {
+        String key = toKey(request.getClientId()) + SPLITER + TIME_TO_OFFSET_LOCK;
+        String rst = redis.set(key, "L", SetParams.setParams().nx().ex(600));
+        return "OK".equals(rst);
+    }
+
+    public boolean unlockTimeConsume(FetchRequest request) {
+        String key = toKey(request.getClientId()) + SPLITER + TIME_TO_OFFSET_LOCK;
+        Long rst = redis.del(key);
+        delTimeToOffset(request);
+        return rst != null && rst == 1;
+    }
+
+    public boolean setTimeToOffset(FetchRequest request) {
+        String key = toKey(request.getClientId()) + SPLITER + TIME_TO_OFFSET;
+        String value = JSONUtil.toJSONString(request.getMqOffsets());
+        String rst = redis.set(key, value, SetParams.setParams().ex(600));
+        return "OK".equals(rst);
+    }
+
+    public List<MQOffset> getTimeToOffset(FetchRequest request) {
+        String key = toKey(request.getClientId()) + SPLITER + TIME_TO_OFFSET;
+        String value = redis.get(key);
+        if (value == null) {
+            return null;
+        }
+        return JSONUtil.parseList(value, MQOffset.class);
+    }
+
+    public boolean delTimeToOffset(FetchRequest request) {
+        String key = toKey(request.getClientId()) + SPLITER + TIME_TO_OFFSET;
+        Long rst = redis.del(key);
+        return rst != null && rst == 1;
     }
 }

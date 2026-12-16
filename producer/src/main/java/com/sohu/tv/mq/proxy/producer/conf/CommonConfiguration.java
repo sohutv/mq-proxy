@@ -13,6 +13,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.client.OkHttp3ClientHttpRequestFactory;
 import org.springframework.web.client.RestTemplate;
+import redis.clients.jedis.JedisCluster;
 
 import java.util.concurrent.TimeUnit;
 
@@ -39,6 +40,11 @@ public class CommonConfiguration {
         IRedis redis = ServiceLoadUtil.loadService(IRedis.class, PooledRedis.class);
         redis.init(redisConfiguration);
         return redis;
+    }
+
+    @Bean
+    public JedisCluster jedisCluster(IRedis redis) {
+        return redis.getJedisCluster();
     }
 
     @Bean

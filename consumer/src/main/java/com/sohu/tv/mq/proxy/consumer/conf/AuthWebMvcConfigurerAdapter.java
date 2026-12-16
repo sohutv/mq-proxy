@@ -1,6 +1,6 @@
 package com.sohu.tv.mq.proxy.consumer.conf;
 
-import com.sohu.tv.mq.proxy.consumer.web.interceptor.AuthInterceptor;
+import com.sohu.tv.mq.proxy.web.interceptor.AuthInterceptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;

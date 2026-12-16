@@ -3,11 +3,14 @@ package com.sohu.tv.mq.proxy.test.rocketmq;
 import com.sohu.tv.mq.proxy.model.MQProxyResponse;
 import com.sohu.tv.mq.proxy.producer.web.param.TestParam;
 import com.sohu.tv.mq.proxy.test.model.FetchResult;
+import com.sohu.tv.mq.proxy.test.model.Message;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpMethod;
 import org.springframework.web.client.RestTemplate;
 
 import java.net.URI;
+import java.util.List;
 
 /**
  * @author: yongfeigao
@@ -21,6 +24,8 @@ public class HttpConsumer extends HttpMQ {
 
     protected String uri;
 
+    private boolean printDelayMsg;
+
     public HttpConsumer(RestTemplate restTemplate, TestParam testParam) {
         super(restTemplate, testParam.getGroup(), testParam.getTopic());
         this.supportCookie = testParam.isSupportCookie();
@@ -32,6 +37,13 @@ public class HttpConsumer extends HttpMQ {
         if (testParam.isPop()) {
             uri += "&pop=true";
         }
+        if (StringUtils.isNotBlank(testParam.getLiteTopic())) {
+            uri += "&liteTopic=" + testParam.getLiteTopic();
+        }
+        if (testParam.isOrderConsume()) {
+            uri += "&orderConsume=true";
+        }
+        this.printDelayMsg = testParam.isPrintDelayMsg();
     }
 
     @Override
@@ -50,6 +62,20 @@ public class HttpConsumer extends HttpMQ {
         if (response.ok()) {
             FetchResult fetchResult = response.getResult();
             this.requestId = fetchResult.getRequestId();
+            if (printDelayMsg) {
+                if (fetchResult.getMsgList() != null) {
+                    List<Message> msgList = fetchResult.getMsgList();
+                    log.debug("consumer:{} receive:{}", group, msgList.size());
+                    for (Message msg : msgList) {
+                        long delay = System.currentTimeMillis() - msg.getTimestamp();
+                        if (delay > 1000) {
+                            log.warn("consumer:{} receive expired message:{} delay:{}ms", group, msg, delay);
+                        }
+                    }
+                } else {
+                    log.debug("consumer:{} queueInfo:{}", group, fetchResult.getQueueInfo());
+                }
+            }
             return fetchResult.getMsgListSize() + fetchResult.getRetryMsgListSize();
         } else {
             log.warn("consumer:{} response error:{}", group, response.getMessage());

@@ -65,7 +65,7 @@ public class PopMessageFetcher extends PullMessageFetcher {
                 consumer.commitPopAck(popAckInfo);
                 return null;
             }
-            FetchResult fetchResult = buildRetryFetchResult(consumer, pullResponse);
+            FetchResult fetchResult = buildRetryFetchResult(request, consumer, pullResponse);
             fetchResult.setRequestId(popAckInfo.getRequestId());
             return fetchResult;
         } catch (Exception e) {
@@ -74,10 +74,10 @@ public class PopMessageFetcher extends PullMessageFetcher {
         return null;
     }
 
-    public FetchResult buildRetryFetchResult(ConsumerProxy consumerProxy, PullResponse pullResponse) throws Exception {
+    public FetchResult buildRetryFetchResult(FetchRequest request, ConsumerProxy consumerProxy, PullResponse pullResponse) throws Exception {
         FetchResult fetchResult = new FetchResult();
         fetchResult.setStatus(pullResponse.getStatus());
-        fetchResult.setRetryMsgList(deserializeMessages(consumerProxy, pullResponse.getMsgList()));
+        fetchResult.setRetryMsgList(deserializeMessages(request, consumerProxy, pullResponse.getMsgList()));
         fetchResult.setPopRetryMsg(true);
         return fetchResult;
     }
